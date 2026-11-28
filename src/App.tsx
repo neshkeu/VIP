@@ -23,6 +23,9 @@ import CardsPage from "./pages/CardsPage";
 import NeoplantaPage from "./pages/NeoplantaPage";
 import KaznePage from "./pages/KaznePage";
 import ReportsPage from "./pages/ReportsPage";
+import VouchersPage from "./pages/VouchersPage";
+import VoucherPublicPage from "./pages/VoucherPublicPage";
+import DriverPortalPage from "./pages/DriverPortalPage";
 import NotFound from "./pages/NotFound";
 
 const queryClient = new QueryClient({
@@ -49,6 +52,9 @@ const App = () => (
                  <DebtsProvider>
                   <Routes>
                     <Route path="/login" element={<LoginPage />} />
+                    {/* Javno (bez PIN-a): vaučer za stranku i aplikacija za vozača */}
+                    <Route path="/v/:token" element={<VoucherPublicPage />} />
+                    <Route path="/vozac" element={<DriverPortalPage />} />
                     <Route
                       path="/*"
                       element={
@@ -66,6 +72,7 @@ const App = () => (
                               <Route path="/neoplanta" element={<NeoplantaPage />} />
                               <Route path="/kazne" element={<KaznePage />} />
                               <Route path="/reports" element={<ReportsPage />} />
+                              <Route path="/vauceri" element={<VouchersPage />} />
                               <Route path="*" element={<NotFound />} />
                             </Routes>
                           </AppLayout>

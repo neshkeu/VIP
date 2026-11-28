@@ -32,6 +32,7 @@ import { StatCard } from "@/components/StatCard";
 import { DriverCombobox } from "@/components/DriverCombobox";
 import { fmtD, fmtRange, todayISO, localISO } from "@/lib/date";
 import { TROSAK_KAT, PRIHOD_KAT } from "@/lib/cashCategories";
+import type { DigitalVoucher } from "@/lib/vouchers";
 
 const MONTHS_SR = ["Januar","Februar","Mart","April","Maj","Jun","Jul","Avgust","Septembar","Oktobar","Novembar","Decembar"];
 const DAYS_SR   = ["Ned","Pon","Uto","Sri","Čet","Pet","Sub"];
@@ -265,7 +266,7 @@ function SrcToggle({ value, onChange }: { value: Izvor; onChange: (v: Izvor) => 
 
 // ─── OBRACUN VOZACA DIALOG ────────────────────────────────────
 function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
-  onAdd: (e: any) => Promise<void>; currentUser: string; obracunDate: string;
+  onAdd: (e: any) => Promise<any>; currentUser: string; obracunDate: string;
 }) {
   const { drivers, vehicles } = useApp();
   const { isOperativni, operativeVehicleId } = useDriverRoles();
@@ -318,6 +319,9 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   const [vaucerLines, setVaucerLines]           = useState<VLine[]>([{ count: "", amt: "400" }]);
   const [vaucerMbEnabled, setVaucerMbEnabled]   = useState(false);
   const [vaucerMbLines, setVaucerMbLines]       = useState<VLine[]>([{ count: "", amt: "200" }]);
+  // DIGITALNI VAUČERI (QR) — vozač ih je skenirao u svojoj aplikaciji; čekaju isplatu
+  const [digVouchers, setDigVouchers]           = useState<DigitalVoucher[]>([]);
+  const [digSel, setDigSel]                     = useState<Set<string>>(new Set());
 
   // DEPOZIT — prebaci deo isplate na račun vozača
   const [depositEnabled, setDepositEnabled]     = useState(false);
@@ -375,6 +379,18 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
       .then(({ data }) => setLastClanDate(data?.[0]?.date_to ?? null));
   }, [driverId]);
 
+  // Digitalni vaučeri koje je vozač skenirao, a još nisu isplaćeni (svi štiklirani)
+  useEffect(() => {
+    setDigVouchers([]); setDigSel(new Set());
+    if (driverId === "none" || !driverId) return;
+    supabase.from("digital_vouchers").select("*").eq("redeemed_by", driverId).eq("status", "redeemed")
+      .order("redeemed_at", { ascending: true })
+      .then(({ data }) => {
+        const list = (data ?? []) as DigitalVoucher[];
+        setDigVouchers(list); setDigSel(new Set(list.map(v => v.id)));
+      });
+  }, [driverId]);
+
   // Auto-popuni POS i clan iznos
   useEffect(() => {
     if (!driver) return;
@@ -416,9 +432,11 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   const vLineDesc = (lines: VLine[]) => lines.filter(l => Number(l.count) > 0 && Number(l.amt) > 0).map(l => `${l.count}×${fmt(Number(l.amt))}`).join(" + ");
   const vaucerTotal   = vaucerEnabled   ? vLineSum(vaucerLines)   : 0;
   const vaucerMbTotal = vaucerMbEnabled ? vLineSum(vaucerMbLines) : 0;
+  const digSelected   = digVouchers.filter(v => digSel.has(v.id));
+  const digTotal      = digSelected.reduce((s, v) => s + Number(v.amount), 0);
   const keshTotal     = Number(keshAmt) || 0;
 
-  const totalPrihodi = yandexNet + cardNet + neoplantaNet + pdvTotal + vaucerTotal + vaucerMbTotal + keshTotal;
+  const totalPrihodi = yandexNet + cardNet + neoplantaNet + pdvTotal + vaucerTotal + digTotal + vaucerMbTotal + keshTotal;
   const weeklyAmt = driver ? (driver.driver_type === "renta" ? driver.weekly_membership : driver.weekly_membership_own) : 0;
   // Napomena: automatsko postavljanje perioda rente/članarine je uklonjeno —
   // sada korisnik dobija PREDLOG ("možeš još N dana") i sam bira (vidi fillRentaDays).
@@ -532,7 +550,7 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
 
   // Vaučeri i PDV goriva su prihod vozača — kao yandex/kartica automatski pokrivaju obaveze,
   // a ako ostane surplus → ide u isplatu u keš.
-  const takenTotal = kesTake + yanTakeNum + karTakeNum + neoTakeNum + vaucerTotal + vaucerMbTotal + pdvTotal;
+  const takenTotal = kesTake + yanTakeNum + karTakeNum + neoTakeNum + vaucerTotal + digTotal + vaucerMbTotal + pdvTotal;
   const roundTo10  = (n: number) => Math.round(n / 10) * 10;
   const yanStay    = yanAvail - yanTakeNum;               // ostaje na yandex saldu
   const karStay    = karAvail - karTakeNum;               // ostaje na kartica saldu
@@ -550,7 +568,7 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   };
   addManual(yanAlloc); addManual(karAlloc); addManual(neoAlloc);
   // Auto-dopuna iz keša + vaučera + PDV (novac koji nije ručno raspodeljen)
-  let autoBudget = kesTake + vaucerTotal + vaucerMbTotal + pdvTotal;
+  let autoBudget = kesTake + vaucerTotal + digTotal + vaucerMbTotal + pdvTotal;
   for (const item of obligItems) {
     const already = Math.min(coveredByOblig[item.key] ?? 0, item.amt);
     coveredByOblig[item.key] = already;
@@ -584,7 +602,7 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   // Vaučeri/PDV (i keš donet) pokrivaju obaveze KOJE NISU već pokrivene novčanim izvorima
   // (Yandex/kartica/neoplanta — ručno raspoređeni). Ono što od njih NIJE trebalo za obaveze
   // ide vozaču u keš. Npr. ako Yandex pokrije sve obaveze → vaučeri i PDV idu u keš.
-  const autoPoolTotal    = kesTake + vaucerTotal + vaucerMbTotal + pdvTotal;
+  const autoPoolTotal    = kesTake + vaucerTotal + digTotal + vaucerMbTotal + pdvTotal;
   const autoPoolLeftover = Math.max(0, autoBudget);                 // deo koji NIJE trebao za obaveze → keš
   const poolCashRatio    = autoPoolTotal > 0 ? autoPoolLeftover / autoPoolTotal : 0;
   const splitLabel = (amt: number): string => {
@@ -757,6 +775,17 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
           description:`Vaučeri (naši): ${vLineDesc(vaucerLines)} · ${splitLabel(vaucerTotal)}`, received_by:currentUser, notes:"" };
         await onAdd({...stavka});
         stavke.push({ type:stavka.type, direction:stavka.direction, amount:stavka.amount, description:stavka.description });
+      }
+      // 6a. Digitalni vaučeri (QR) — isplata vozaču, vaučeri prelaze u "isplaćen"
+      if (digTotal > 0) {
+        const stavka = { type:"vaučer", direction:"out", driver_id:driverId, amount:digTotal, date:saveDate,
+          description:`Digitalni vaučeri: ${digSelected.map(v => v.code).join(", ")} · ${splitLabel(digTotal)}`, received_by:currentUser, notes:"digitalni" };
+        const saved = await onAdd({...stavka});
+        stavke.push({ type:stavka.type, direction:stavka.direction, amount:stavka.amount, description:stavka.description });
+        const { error: dvErr } = await supabase.from("digital_vouchers")
+          .update({ status:"paid", paid_at:new Date().toISOString(), paid_cash_entry_id:saved?.id ?? null })
+          .in("id", digSelected.map(v => v.id)).eq("status", "redeemed");
+        if (dvErr) toast.error("Digitalni vaučeri nisu označeni kao isplaćeni: " + dvErr.message);
       }
       // 6b. MB Vaučeri
       if (vaucerMbEnabled && vaucerMbTotal > 0) {
@@ -1258,6 +1287,27 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                   <VaucerLinesEditor lines={vaucerLines} setLines={setVaucerLines} defaultAmt="400" />
                 </CheckRow>
 
+                {/* DIGITALNI VAUČERI (QR) — skenirao vozač */}
+                {digVouchers.length > 0 && (
+                  <CheckRow label={`Digitalni vaučeri (${digVouchers.length})`} sublabel="skenirao vozač u aplikaciji — čekaju isplatu"
+                    enabled={digSel.size > 0} amount={digTotal}
+                    onToggle={() => setDigSel(digSel.size > 0 ? new Set() : new Set(digVouchers.map(v => v.id)))}>
+                    <div className="space-y-1">
+                      {digVouchers.map(v => (
+                        <label key={v.id} className="flex items-center justify-between gap-2 text-xs cursor-pointer">
+                          <span className="flex items-center gap-2">
+                            <input type="checkbox" className="h-3.5 w-3.5" checked={digSel.has(v.id)}
+                              onChange={() => { const n = new Set(digSel); n.has(v.id) ? n.delete(v.id) : n.add(v.id); setDigSel(n); }} />
+                            <span className="font-mono">{v.code}</span>
+                            <span className="text-muted-foreground">{v.redeemed_at ? fmtD(v.redeemed_at) : ""}</span>
+                          </span>
+                          <strong>{fmt(Number(v.amount))}</strong>
+                        </label>
+                      ))}
+                    </div>
+                  </CheckRow>
+                )}
+
                 {/* VAUČERI - MB (varijabilni apoeni) */}
                 <CheckRow label="Vaučeri (MB)" enabled={vaucerMbEnabled} onToggle={() => setVaucerMbEnabled(!vaucerMbEnabled)}
                   amount={vaucerMbTotal}
@@ -1294,7 +1344,7 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                   const depozit = depositEnabled ? Number(depositAmt) || 0 : 0;
                   const uKes = Math.max(isplataVozacu - depozit, 0);
                   const coverPct = obligTotal > 0 ? Math.min(100, takenTotal / obligTotal * 100) : 100;
-                  const autoSources = vaucerTotal + vaucerMbTotal + pdvTotal;
+                  const autoSources = vaucerTotal + digTotal + vaucerMbTotal + pdvTotal;
 
                   return (
                     <div className="rounded-lg border p-4 space-y-3 sticky top-4">
@@ -1323,6 +1373,7 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                             <div className="text-xs font-semibold text-purple-800 mb-1">Automatski u obračun</div>
                             {pdvTotal>0      && splitRow("PDV goriva", pdvTotal)}
                             {vaucerTotal>0   && splitRow("Vaučeri (naši)", vaucerTotal)}
+                            {digTotal>0      && splitRow("Digitalni vaučeri", digTotal)}
                             {vaucerMbTotal>0 && splitRow("Vaučeri (MB)", vaucerMbTotal)}
                           </div>
                         );
@@ -1478,6 +1529,7 @@ ${karTakeNum > 0 ? `  Kartica: ${fmt(karTakeNum)} (ostaje ${fmt(Math.max(karStay
 ${neoTakeNum > 0 ? `  Neoplanta: ${fmt(neoTakeNum)} (ostaje ${fmt(Math.max(neoStay,0))} na saldu)` : ""}
 ${pdvEnabled && pdvTotal > 0 ? `  PDV goriva: ${fmt(pdvTotal)}` : ""}
 ${vaucerEnabled && vaucerTotal > 0 ? `  Vaučeri (naši): ${vLineDesc(vaucerLines)} = ${fmt(vaucerTotal)}` : ""}
+${digTotal > 0 ? `  Digitalni vaučeri: ${digSelected.map(v => v.code).join(", ")} = ${fmt(digTotal)}` : ""}
 ${vaucerMbEnabled && vaucerMbTotal > 0 ? `  Vaučeri (MB): ${vLineDesc(vaucerMbLines)} = ${fmt(vaucerMbTotal)}` : ""}
 
 ==========================
@@ -2156,6 +2208,11 @@ const CashPage = () => {
   const handleDeleteEntry = async (id: string) => {
     const e = entries.find(x => x.id === id);
     await deleteEntry(id);
+    if (e?.type === "vaučer") {
+      const { data: back } = await supabase.from("digital_vouchers")
+        .update({ status: "redeemed", paid_at: null, paid_cash_entry_id: null }).eq("paid_cash_entry_id", id).select("code");
+      if (back?.length) toast.info(`Digitalni vaučeri vraćeni na "čeka isplatu": ${back.map(b => b.code).join(", ")}`);
+    }
     if (e?.type === "dugovanje") {
       try {
         const ok = await revertDebtPaymentForCashEntry(e);
