@@ -24,6 +24,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
 import { DocumentStatusBadge, DocumentStatusSelect } from "@/components/DocumentStatusBadge";
 import { VehicleDetailsCard } from "@/components/VehicleDetailsCard";
+import { WEEKDAYS_SR, WEEK_ORDER } from "@/lib/sharedVehicle";
 
 function isExpiringSoon(date: string) {
   if (!date) return false;
@@ -309,7 +310,7 @@ function VehicleDriversPanel({ vehicle }: { vehicle: Vehicle }) {
   const attachDriver = useAttachDriver();
   const { drivers, vehicles, updateDriver, displayName } = useApp();
   const { getByVehicle, getByDriver, closeAssignment, assignVehicle } = useAssignments();
-  const { forVehicle, forDriver: forDriverLinks, addLink, removeLink } = useVehicleDrivers();
+  const { forVehicle, forDriver: forDriverLinks, addLink, removeLink, setWeekdays } = useVehicleDrivers();
   const { addLog, forVehicle: logsForVehicle } = useVehicleDriverLog();
   useCurrentUser();
   const today = todayISO();
@@ -326,8 +327,22 @@ function VehicleDriversPanel({ vehicle }: { vehicle: Vehicle }) {
   const history = getByVehicle(vehicle.id);
   // Vozači na vozilu iz join tabele (+ legacy vehicle_id fallback)
   const linkRows = forVehicle(vehicle.id)
-    .map(l => ({ linkId: l.id, driver: drivers.find(d => d.id === l.driver_id), role: l.role }))
-    .filter(x => x.driver) as { linkId: string; driver: typeof drivers[number]; role: string }[];
+    .map(l => ({ linkId: l.id, driver: drivers.find(d => d.id === l.driver_id), role: l.role, weekdays: l.weekdays ?? [] }))
+    .filter(x => x.driver) as { linkId: string; driver: typeof drivers[number]; role: string; weekdays: number[] }[];
+  // Deljeno vozilo: 2+ operativna vozača → raspored dana (ko koji dan vozi i plaća rentu)
+  const operCount = linkRows.filter(r => r.role === "operativni").length;
+  const toggleDay = async (linkId: string, current: number[], dow: number) => {
+    const next = current.includes(dow) ? current.filter(d => d !== dow) : [...current, dow];
+    // isti dan ne može imati dva vozača — skini ga drugima
+    try {
+      for (const r of linkRows) {
+        if (r.linkId !== linkId && r.role === "operativni" && r.weekdays.includes(dow) && !current.includes(dow)) {
+          await setWeekdays(r.linkId, r.weekdays.filter(d => d !== dow));
+        }
+      }
+      await setWeekdays(linkId, next.sort((a, b) => a - b));
+    } catch (e) { toast.error("Greška: " + (e instanceof Error ? e.message : String(e))); }
+  };
   const legacyRows = drivers
     .filter(d => d.vehicle_id === vehicle.id && !linkRows.some(r => r.driver.id === d.id))
     .map(d => ({ linkId: null as string | null, driver: d, role: d.role }));
@@ -405,15 +420,32 @@ function VehicleDriversPanel({ vehicle }: { vehicle: Vehicle }) {
           ) : (
             <div className="space-y-1">
               {vehicleDriverRows.map(row => (
-                <div key={row.driver.id} className="flex items-center justify-between rounded border px-2 py-1.5">
-                  <div className="flex items-center gap-2">
-                    <span className={`h-2 w-2 rounded-full ${row.role === "operativni" ? "bg-green-500" : "bg-orange-500"}`} />
-                    <span className="text-sm font-medium">{row.driver.full_name}</span>
-                    <Badge variant="outline" className="text-[10px]">{row.role === "operativni" ? "operativni" : "papirološki"}</Badge>
+                <div key={row.driver.id} className="rounded border px-2 py-1.5">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-2">
+                      <span className={`h-2 w-2 rounded-full ${row.role === "operativni" ? "bg-green-500" : "bg-orange-500"}`} />
+                      <span className="text-sm font-medium">{row.driver.full_name}</span>
+                      <Badge variant="outline" className="text-[10px]">{row.role === "operativni" ? "operativni" : "papirološki"}</Badge>
+                    </div>
+                    <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-destructive" disabled={saving} title="Ukloni sa vozila" onClick={() => setRemoveTarget(row)}>
+                      <X className="h-4 w-4" />
+                    </Button>
                   </div>
-                  <Button size="icon" variant="ghost" className="h-7 w-7 text-muted-foreground hover:text-destructive" disabled={saving} title="Ukloni sa vozila" onClick={() => setRemoveTarget(row)}>
-                    <X className="h-4 w-4" />
-                  </Button>
+                  {operCount >= 2 && row.role === "operativni" && "weekdays" in row && row.linkId && (
+                    <div className="flex items-center gap-1 pt-1.5 pl-4 flex-wrap">
+                      <span className="text-[10px] text-muted-foreground mr-1">Vozi:</span>
+                      {WEEK_ORDER.map(dow => {
+                        const on = (row as { weekdays: number[] }).weekdays.includes(dow);
+                        return (
+                          <button key={dow} type="button"
+                            className={`h-6 min-w-[34px] px-1 rounded text-[11px] border ${on ? "bg-primary text-primary-foreground border-primary" : "bg-background text-muted-foreground hover:bg-muted"}`}
+                            onClick={() => toggleDay(row.linkId as string, (row as { weekdays: number[] }).weekdays, dow)}>
+                            {WEEKDAYS_SR[dow]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

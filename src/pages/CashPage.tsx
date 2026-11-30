@@ -12,6 +12,7 @@ import { ClanarinaKalendar } from "@/components/ClanarinaKalendar";
 import { useDebts, applyDebtPayment, revertDebtPaymentForCashEntry, adjustDebtPaymentForCashEntry } from "@/hooks/useDebts";
 import { useAssignments } from "@/hooks/useAssignments";
 import { useVehicleDrivers } from "@/hooks/useVehicleDrivers";
+import { isSharedVehicle, ownerOfDay, loadDayOwners, setDayOwner } from "@/lib/sharedVehicle";
 import { useDeposits } from "@/hooks/useDeposits";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -458,6 +459,37 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
     ?? vdLinks.find(l => l.driver_id === driverId)?.vehicle_id
     ?? driver?.vehicle_id;
   const driverVehRate = vehicles.find(v => v.id === driverVehId)?.daily_rate ?? 0;
+  // DELJENO VOZILO (npr. 1371): vozači se smenjuju po danima. Dan pripada jednom vozaču —
+  // po planu (Komunalni broj → Vozi: Pon/Uto…) ili ručno prebačen ovde u obračunu.
+  // Tuđi dan se ne naplaćuje ovom vozaču → renta nikad dvaput.
+  const shared = isSharedVehicle(vdLinks, driverVehId);
+  const [dayOwners, setDayOwners] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (!shared || !driverVehId) { setDayOwners({}); return; }
+    loadDayOwners(driverVehId).then(setDayOwners).catch(() => setDayOwners({}));
+  }, [shared, driverVehId]);
+  const dayOwner = (d: string): string | null => (shared && driverVehId ? ownerOfDay(vdLinks, driverVehId, d, dayOwners) : null);
+  const notMine = (d: string) => { const o = dayOwner(d); return !!o && o !== driverId; };
+  const sharedPartners = shared && driverVehId
+    ? vdLinks.filter(l => l.vehicle_id === driverVehId && l.role === "operativni" && l.driver_id !== driverId)
+        .map(l => drivers.find(x => x.id === l.driver_id)).filter(Boolean) as typeof drivers
+    : [];
+  const driverName = (id: string | null) => drivers.find(x => x.id === id)?.full_name ?? "drugi vozač";
+  // Na deljenom vozilu renta kreće od početka tekućeg perioda na tom vozilu
+  // (stari "plaćeno do" sa prethodnog vozila ne povlači dane od pre dolaska).
+  const sharedStart = shared && driverVehId
+    ? driverAssignments.find(a => a.vehicle_id === driverVehId && !a.date_to)?.date_from ?? null : null;
+  useEffect(() => {
+    if (!sharedStart || (lastPaidDate && lastPaidDate >= sharedStart)) return;
+    setRentaFrom(sharedStart); setRentaTo(sharedStart);
+  }, [sharedStart, lastPaidDate]);
+  const moveDay = async (date: string, toDriver: string) => {
+    if (!driverVehId) return;
+    try {
+      await setDayOwner(driverVehId, date, toDriver, currentUser);
+      setDayOwners(prev => ({ ...prev, [date]: toDriver }));
+    } catch (e: any) { toast.error("Greška: " + (e?.message ?? e)); }
+  };
   // Efektivna dnevna renta vozača: njegova cena (popust) ako je upisana, inače sa vozila
   const effRate = (driver?.daily_rate ?? 0) || driverVehRate;
   const rateForDay = (dateStr: string): number => {
@@ -469,6 +501,12 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   };
   const dayWeight = (d: string): number => {
     const dow = new Date(d+"T00:00:00").getDay();
+    if (shared) {
+      // Deljeno vozilo: tuđi dan = 0; svoj dan (i nedelja) se plaća kao radni dan
+      if (notMine(d)) return 0;
+      const off = cal.getOffStatus(driverId, d);
+      return off === "pola" ? 0.5 : off ? 0 : 1;
+    }
     if (dow === 0 && !ownVehicle && sundayRate > 0) {
       const off = cal.getOffStatus(driverId, d);
       return off === "pola" ? 0.5 : off ? 0 : 1;
@@ -629,6 +667,8 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
     let start: Date;
     if (rentaFrom && rentaFrom !== today) {
       start = new Date(rentaFrom + "T00:00:00");
+    } else if (sharedStart && (!lastPaidDate || lastPaidDate < sharedStart)) {
+      start = new Date(sharedStart + "T00:00:00");
     } else if (lastPaidDate) {
       start = new Date(lastPaidDate + "T00:00:00");
       start.setDate(start.getDate() + 1);
@@ -636,7 +676,12 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
       start = new Date();
     }
     const end = new Date(start);
-    end.setDate(start.getDate() + n - 1);
+    if (shared) {
+      // N SVOJIH dana — preskoči dane drugog vozača
+      let cnt = notMine(iso(start)) ? 0 : 1;
+      let guard = 0;
+      while (cnt < n && guard++ < 400) { end.setDate(end.getDate() + 1); if (!notMine(iso(end))) cnt++; }
+    } else end.setDate(start.getDate() + n - 1);
     setRentaFrom(iso(start));
     setRentaTo(iso(end));
     setRentaEnabled(true);
@@ -714,6 +759,9 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
           description:`Renta ${fmtD(rentaFrom)} — ${fmtD(rentaTo)} (${workDays} ${workDays===1?"dan":"dana"})${rentaFull?"":" — delimično"}`, received_by:currentUser, notes:"" });
         if (rentaFull) {
           for (const d of rentaDates) {
+            if (notMine(d)) continue;   // dan drugog vozača na deljenom vozilu
+            // zaključaj čiji je dan (da kasnija promena plana ne pomeri plaćene dane)
+            if (shared && driverVehId && dayOwners[d] !== driverId) await setDayOwner(driverVehId, d, driverId, currentUser);
             const off = cal.getOffStatus(driverId, d);
             if (off === "nije_radio" || off === "servis" || off === "praznik") continue;
             // Iznos dana = težina dana × cena (besplatna nedelja = 0 → bez iznosa, samo "izmireno")
@@ -1050,10 +1098,17 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                   {rentaDates.length > 0 && (
                     <>
                       <p className="text-xs text-muted-foreground mt-1">Klik na dan da označiš: pola rente / nije radio / servis / praznik</p>
+                      {shared && (
+                        <p className="text-[11px] text-sky-700 bg-sky-50 border border-sky-200 rounded px-2 py-1 mt-1">
+                          Deljeno vozilo sa: <strong>{sharedPartners.map(p => p.full_name).join(", ")}</strong>. Sivi dani pripadaju drugom vozaču i ne naplaćuju se.
+                          Ako je dan vozio neko drugi — klikni dan i prebaci ga.
+                        </p>
+                      )}
                       <div className="flex flex-wrap gap-1 mt-1">
                         {rentaDates.map(date => {
                           const dow = new Date(date+"T00:00:00").getDay();
-                          const isSun = dow === 0 && !ownVehicle;
+                          const isSun = dow === 0 && !ownVehicle && !shared;
+                          const foreign = notMine(date);
                           const existing = cal.getStatus(driverId, date);
                           const off = cal.getOffStatus(driverId, date);
                           const sun = cal.getSundayStatus(driverId, date);
@@ -1065,13 +1120,14 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                             cal.saveSundayStatus(driverId, date, v).catch(e => toast.error("Greška: " + e.message));
                           };
                           const sunWorks = isSun && sun === "radi";
-                          const label = isSun
+                          const label = foreign ? `vozi ${driverName(dayOwner(date)).split(" ")[0]}` : isSun
                             ? (sunWorks ? "Radi" : "Besplatno")
                             : (off === "nije_radio" ? "Nije radio"
                               : off === "servis" ? "Servis"
                               : off === "praznik" ? "Praznik"
                               : off === "pola" ? "½ rente" : "");
-                          const cls = isSun
+                          const cls = foreign ? "bg-gray-50 text-gray-400 border border-dashed border-gray-300"
+                            : isSun
                             ? (sunWorks
                                 ? "bg-emerald-100 text-emerald-700 border border-emerald-300"
                                 : "bg-amber-50 text-amber-700 border border-amber-200 hover:bg-amber-100")
@@ -1087,7 +1143,21 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                               {label && <span className="text-[10px] opacity-70">· {label}</span>}
                             </span>
                           );
-                          if (!canEdit) return <span key={date}>{pillContent}</span>;
+                          if (!canEdit && !foreign) return <span key={date}>{pillContent}</span>;
+                          if (foreign) return (
+                            <Popover key={date}>
+                              <PopoverTrigger asChild><button type="button">{pillContent}</button></PopoverTrigger>
+                              <PopoverContent className="w-60 p-1" align="start">
+                                <div className="px-2 py-1.5 text-xs text-muted-foreground border-b mb-1">
+                                  {new Date(date+"T00:00:00").toLocaleDateString("sr-RS", { weekday:"long", day:"numeric", month:"long" })} · vozi {driverName(dayOwner(date))}
+                                </div>
+                                <button type="button" onClick={() => moveDay(date, driverId)}
+                                  className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent">
+                                  <RotateCcw className="h-3.5 w-3.5 text-primary" />Ovaj dan vozio {driver?.full_name}
+                                </button>
+                              </PopoverContent>
+                            </Popover>
+                          );
                           return (
                             <Popover key={date}>
                               <PopoverTrigger asChild>
@@ -1132,6 +1202,12 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
                                     </button>
                                   </>
                                 )}
+                                {shared && sharedPartners.map(p => (
+                                  <button key={p.id} type="button" onClick={() => moveDay(date, p.id)}
+                                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-accent border-t mt-1">
+                                    <RotateCcw className="h-3.5 w-3.5 text-sky-600" />Ovaj dan vozio {p.full_name}
+                                  </button>
+                                ))}
                               </PopoverContent>
                             </Popover>
                           );
