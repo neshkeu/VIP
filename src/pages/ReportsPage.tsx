@@ -8,6 +8,7 @@ import { useDriverRoles } from "@/hooks/useDriverRoles";
 import { fmtD, localISO, todayISO } from "@/lib/date";
 import { ReportTable, fmtMoney, type ReportCol } from "@/components/ReportTable";
 import { TROSAK_KAT, PRIHOD_KAT } from "@/lib/cashCategories";
+import { isSharedVehicle, ownerOfDay } from "@/lib/sharedVehicle";
 import { DriverCombobox } from "@/components/DriverCombobox";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -25,7 +26,9 @@ interface CalAmount { id: string; driver_id: string; date: string; type: string;
 interface Debt { id: string; driver_id: string; type: string; amount: number; paid_amount: number; date: string; description: string; status: string }
 interface Penalty { id: string; vehicle_id: string | null; driver_id: string | null; violation_date: string; amount: number }
 interface Membership { driver_id: string; date_from: string; date_to: string; amount: number }
+interface DayOwner { vehicle_id: string; date: string; driver_id: string }
 interface Raw {
+  dayOwners: DayOwner[];
   cash: CashRow[]; calEntries: CalEntry[]; calAmounts: CalAmount[]; debts: Debt[]; penalties: Penalty[];
   memberships: Membership[]; yandex: YandexReport[]; cards: CardReport[]; neo: NeoplantaRide[];
 }
@@ -128,7 +131,7 @@ export default function ReportsPage() {
     setLoading(true); setErr(null);
     try {
       const period = (q: any) => q.gte("date", from).lte("date", to);
-      const [cash, calEntries, calAmounts, debts, penalties, memberships, yandex, cards, neo] = await Promise.all([
+      const [cash, calEntries, calAmounts, debts, penalties, memberships, yandex, cards, neo, dayOwners] = await Promise.all([
         fetchAllRows<CashRow>("cash_entries", "id,type,direction,driver_id,amount,date,received_by,category,vehicle_id", period),
         fetchAllRows<CalEntry>("calendar_entries", "id,driver_id,date,status,sunday_status,off_status"),
         fetchAllRows<CalAmount>("calendar_amounts", "id,driver_id,date,type,amount", q => period(q).eq("type", "renta")),
@@ -138,8 +141,9 @@ export default function ReportsPage() {
         fetchAllRows<YandexReport>("yandex_reports", "*"),
         fetchAllRows<CardReport>("card_reports", "*"),
         fetchAllRows<NeoplantaRide>("neoplanta_rides", "*"),
+        supabase.from("vehicle_day_driver").select("vehicle_id,date,driver_id").then(r => (r.data ?? []) as DayOwner[]),
       ]);
-      setRaw({ cash, calEntries, calAmounts, debts, penalties, memberships, yandex, cards, neo });
+      setRaw({ cash, calEntries, calAmounts, debts, penalties, memberships, yandex, cards, neo, dayOwners });
     } catch (e) {
       setErr(e instanceof Error ? e.message : String(e));
     } finally { setLoading(false); }
@@ -195,15 +199,27 @@ export default function ReportsPage() {
       const rate = (d.daily_rate || 0) || (vehicleOf(d)?.daily_rate || 0);
       const sunRate = d.pays_sunday ? 0 : (d.sunday_rate || 0);
       const cal = calByDriver.get(d.id);
+      // Deljeno vozilo: računaju se samo dani ovog vozača (po planu ili ručno prebačeni)
+      const vehId = operativeVehicleId(d);
+      const shared = isSharedVehicle(links, vehId);
+      const overrides: Record<string, string> = {};
+      if (shared) for (const o of raw?.dayOwners ?? []) if (o.vehicle_id === vehId) overrides[o.date] = o.driver_id;
       let paidThrough: string | null = null;
       cal?.forEach(e => { if (e.status === "izmireno" && (!paidThrough || e.date > paidThrough)) paidThrough = e.date; });
       const openA = assignments.filter(a => a.driver_id === d.id && !a.date_to).sort((a, b) => b.date_from.localeCompare(a.date_from))[0];
-      const start = paidThrough ? addDays(paidThrough, 1) : openA?.date_from ?? null;
+      let start = paidThrough ? addDays(paidThrough, 1) : openA?.date_from ?? null;
+      // Deljeno vozilo: ne pre početka tekućeg perioda na tom vozilu
+      if (shared && openA?.vehicle_id === vehId && openA.date_from && (!start || start < openA.date_from)) start = openA.date_from;
       let days = 0, amount = 0;
       if (start && start <= today) {
         for (let dt = start, i = 0; dt <= today && i < 800; dt = addDays(dt, 1), i++) {
           const e = cal?.get(dt);
           const w = e?.off_status === "pola" ? 0.5 : e?.off_status ? 0 : 1;
+          if (shared && vehId) {
+            const owner = ownerOfDay(links, vehId, dt, overrides);
+            if (owner && owner !== d.id) continue;            // dan drugog vozača
+            days += w; amount += w * rate; continue;          // svoj dan (i nedelja) = radni dan
+          }
           if (isSunday(dt) && !d.pays_sunday) {
             if (sunRate > 0) { days += w; amount += w * sunRate; }          // posebna cena nedelje
             else if (e?.sunday_status === "radi") { days += 1; amount += rate; }
@@ -217,7 +233,7 @@ export default function ReportsPage() {
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rentDrivers, calByDriver, assignments, today, vehicles, links]);
+  }, [rentDrivers, calByDriver, assignments, today, vehicles, links, raw]);
 
   // ── Dugovi: ostatak po vozaču (stanje danas) ──
   const openDebtByDriver = useMemo(() => {

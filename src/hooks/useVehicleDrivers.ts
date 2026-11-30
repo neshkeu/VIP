@@ -8,6 +8,7 @@ export interface VehicleDriver {
   vehicle_id: string;
   driver_id: string;
   role: VDRole;
+  weekdays?: number[] | null;   // deljeno vozilo: dani u nedelji (0=nedelja … 6=subota); null = svi dani
   created_at: string;
 }
 
@@ -42,10 +43,17 @@ function useVehicleDriversState() {
     setLinks(prev => prev.filter(l => l.id !== id));
   }
 
+  // Plan dana za vozača na deljenom vozilu
+  async function setWeekdays(id: string, weekdays: number[] | null) {
+    const { data, error } = await supabase.from("vehicle_drivers").update({ weekdays }).eq("id", id).select().single();
+    if (error) throw error;
+    setLinks(prev => prev.map(l => l.id === id ? data : l));
+  }
+
   const forVehicle = (vehicleId: string) => links.filter(l => l.vehicle_id === vehicleId);
   const forDriver  = (driverId: string) => links.filter(l => l.driver_id === driverId);
 
-  return { links, loading, addLink, removeLink, forVehicle, forDriver, refetch: fetchAll };
+  return { links, loading, addLink, removeLink, setWeekdays, forVehicle, forDriver, refetch: fetchAll };
 }
 
 type VDApi = ReturnType<typeof useVehicleDriversState>;
