@@ -21,6 +21,8 @@ export interface CardReport {
   date: string; period_from: string; period_to: string;
   paid_out: boolean; paid_amount?: number; payment_basis?: string | null;
   received_by: string; notes: string; created_at: string;
+  brand?: string | null; location_code?: string | null; location_label?: string | null;
+  card_mask?: string | null; auth_code?: string | null; statement_date?: string | null;
 }
 export interface NeoplantaRide {
   id: string; driver_id: string; vehicle_id: string | null;
