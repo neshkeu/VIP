@@ -14,6 +14,7 @@ import { Plus, Loader2, CheckCircle2, Clock, CreditCard, Pencil, Trash2, Chevron
 import { toast } from "sonner";
 import { StatCard } from "@/components/StatCard";
 import { DriverCombobox } from "@/components/DriverCombobox";
+import { CardImportDialog } from "@/components/CardImportDialog";
 import { fmtD, todayISO } from "@/lib/date";
 
 function fmt(n: number) { return n.toLocaleString("sr-RS") + " RSD"; }
@@ -165,8 +166,10 @@ const CardsPage = () => {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-display font-bold">Kartice</h1>
-          <p className="text-muted-foreground text-sm">POS izvodi — unesi iznos transakcije i proviziju</p>
+          <p className="text-muted-foreground text-sm">POS izvodi — uvezi PDF izvode iz banke ili unesi ručno</p>
         </div>
+        <div className="flex flex-wrap gap-2">
+        <CardImportDialog />
         <Dialog open={addOpen} onOpenChange={v => { setAddOpen(v); if (!v) reset(); }}>
           <DialogTrigger asChild><Button><Plus className="mr-2 h-4 w-4" />Novi izvod</Button></DialogTrigger>
           <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
@@ -315,6 +318,7 @@ const CardsPage = () => {
             </DialogFooter>
           </DialogContent>
         </Dialog>
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
