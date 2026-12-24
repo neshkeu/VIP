@@ -272,7 +272,8 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   const { drivers, vehicles } = useApp();
   const { isOperativni, operativeVehicleId } = useDriverRoles();
   const { yandexReports, cardReports, neoplantaRides, updateYandex, updateCard, updateNeoplanta } = useApp();
-  const today = todayISO();
+  // "Danas" u obračunu = izabrani obračunski dan (može i unazad, npr. 16.11. kad se unosi naknadno)
+  const today = obracunDate || todayISO();
   const curMonthStr = today.slice(0,7);
 
   const [open, setOpen]         = useState(false);
@@ -280,6 +281,11 @@ function ObracunVozacDialog({ onAdd, currentUser, obracunDate }: {
   const [saving, setSaving]     = useState(false);
   const [calYear, setCalYear]   = useState(new Date().getFullYear());
   const [calMonth, setCalMonth] = useState(new Date().getMonth()+1);
+  // Kalendar u obračunu prati mesec obračunskog dana (naknadni unos → taj mesec)
+  useEffect(() => {
+    if (!obracunDate) return;
+    setCalYear(Number(obracunDate.slice(0,4))); setCalMonth(Number(obracunDate.slice(5,7)));
+  }, [obracunDate]);
 
   // RENTA
   const [rentaEnabled, setRentaEnabled] = useState(false);
@@ -2275,6 +2281,8 @@ function TrosakPrihodDialog({ onAdd, currentUser, defaultDate }: {
 const CashPage = () => {
   const today = new Date();
   const [filterMonth,setFilterMonth]=useState(`${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,"0")}`);
+  // Ručno izabran obračunski dan (npr. naknadni unos za 16.11.); prazno = danas
+  const [pickDay,setPickDay]=useState("");
   const {entries,opening,loading,addEntry,deleteEntry,updateEntry,total_in,total_out,balance}=useCash(filterMonth);
   const obracun=useObracun(filterMonth);
   const { drivers: allDrivers, displayName }=useApp();
@@ -2319,9 +2327,10 @@ const CashPage = () => {
   const obracunDates:string[]=[];
   for(let d=1;d<=daysInMonth;d++)obracunDates.push(`${year}-${String(month).padStart(2,"0")}-${String(d).padStart(2,"0")}`);
   const firstDay=obracunDates[0], lastDay=obracunDates[obracunDates.length-1];
-  const currentObracun=(todayStr>=firstDay&&todayStr<=lastDay)?todayStr:lastDay;  // tekući = danas (ili zadnji dan ako gledaš drugi mesec)
-  // Istorija: samo dani sa prometom ili zatvoreni (bez praznih kartica)
-  const historyDates=obracunDates.filter(d=>d<currentObracun&&((byDate[d]?.length??0)>0||(obracun?.isConfirmed(d)??false))).sort().reverse();
+  // Obračunski dan: ručno izabran → taj dan; inače danas (ili zadnji dan ako gledaš drugi mesec)
+  const currentObracun=(pickDay&&pickDay>=firstDay&&pickDay<=lastDay)?pickDay:(todayStr>=firstDay&&todayStr<=lastDay)?todayStr:lastDay;
+  // Istorija: ostali dani meseca sa prometom ili zatvoreni (bez praznih kartica)
+  const historyDates=obracunDates.filter(d=>d!==currentObracun&&((byDate[d]?.length??0)>0||(obracun?.isConfirmed(d)??false))).sort().reverse();
   const currentEntries=byDate[currentObracun]??[];
   // Stanje kase (kao "preneto" u Excelu): stanje pre meseca + sve stavke meseca pre tog dana
   const carryFor=(d:string)=>opening+entries.filter(e=>e.date<d).reduce((s,e)=>s+(e.direction==="in"?e.amount:-e.amount),0);
@@ -2332,7 +2341,13 @@ const CashPage = () => {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div><h1 className="text-2xl font-display font-bold">Kasa</h1><p className="text-muted-foreground text-sm">Evidencija uplata i isplata · Obračun: svaki dan</p></div>
         <div className="flex items-center gap-2 flex-wrap">
-          <Input type="month" value={filterMonth} onChange={e=>setFilterMonth(e.target.value)} className="w-40 h-9"/>
+          <Input type="month" value={filterMonth} onChange={e=>{setFilterMonth(e.target.value);setPickDay("");}} className="w-40 h-9"/>
+          <div className="flex items-center gap-1.5">
+            <span className="text-xs text-muted-foreground whitespace-nowrap">Obračunski dan</span>
+            <Input type="date" value={currentObracun} max={todayStr} title="Dan za koji se unosi obračun (može i unazad)"
+              onChange={e=>{const v=e.target.value; if(!v) return; setPickDay(v); if(v.slice(0,7)!==filterMonth) setFilterMonth(v.slice(0,7));}} className="w-40 h-9"/>
+            {pickDay&&pickDay!==todayStr&&<Button size="sm" variant="ghost" className="h-9 px-2 text-xs" onClick={()=>{setPickDay("");setFilterMonth(todayStr.slice(0,7));}}>Danas</Button>}
+          </div>
           <KasaDepozitDialog onAdd={addEntry} currentUser={displayName} defaultDate={currentObracun}/>
           <BankarskaNaknadaDialog onAdd={addEntry} currentUser={displayName} defaultDate={currentObracun}/>
           <IsplataVauceraDialog onAdd={addEntry} currentUser={displayName} defaultDate={currentObracun}/>
@@ -2357,7 +2372,7 @@ const CashPage = () => {
         <Tabs defaultValue="tekuci">
           <TabsList><TabsTrigger value="tekuci">Tekući obračun</TabsTrigger><TabsTrigger value="istorija">Istorija</TabsTrigger><TabsTrigger value="sve">Svi unosi</TabsTrigger></TabsList>
           <TabsContent value="tekuci" className="mt-4 space-y-3">
-            <p className="text-xs text-muted-foreground">Današnji obračun: <strong>{fmtDate(currentObracun)}</strong></p>
+            <p className="text-xs text-muted-foreground">{currentObracun===todayStr?"Današnji obračun":"Obračunski dan"}: <strong>{fmtDate(currentObracun)}</strong>{currentObracun!==todayStr&&<span className="ml-2 text-amber-700">· unos za prošli dan</span>}</p>
             <ObracunCard date={currentObracun} entries={currentEntries} carry={carryFor(currentObracun)} obracun={obracun} onDeleteEntry={handleDeleteEntry} onUpdateEntry={handleUpdateEntry}/>
           </TabsContent>
           <TabsContent value="istorija" className="mt-4 space-y-3">
